@@ -228,13 +228,12 @@ namespace SpongeDynamicWallpaper
             {
                 try
                 {
-                    NativeMethods.SetWallpaperMode(Handle, true);
                     _picture.Visible = true;
                     using (var source = Image.FromFile(path))
                     {
                         if (ImageAnimator.CanAnimate(source))
                         {
-                            _picture.Image = Image.FromFile(path);
+                            _picture.Image = new Bitmap(source);
                         }
                         else
                         {
@@ -260,7 +259,6 @@ namespace SpongeDynamicWallpaper
                 }
             }
 
-            NativeMethods.SetWallpaperMode(Handle, false);
             _picture.Visible = false;
             var alias = "sponge_wallpaper_" + Guid.NewGuid().ToString("N");
             int errorCode;
@@ -544,17 +542,6 @@ namespace SpongeDynamicWallpaper
             }
 
             return AttachToHost(window, progman, HwndBottom, false);
-        }
-
-        public static void SetWallpaperMode(IntPtr window, bool layered)
-        {
-            SetWallpaperStyles(window, layered);
-            if (layered)
-            {
-                SetLayeredWindowAttributes(window, 0, 255, LwaAlpha);
-            }
-            SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0,
-                SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
         }
 
         private static IntPtr FindClassicWorkerW()
