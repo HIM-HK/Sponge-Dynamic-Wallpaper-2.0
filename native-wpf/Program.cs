@@ -30,16 +30,26 @@ namespace SpongeDynamicWallpaper
         }
     }
 
+    internal enum WallpaperFillMode
+    {
+        Zoom,
+        Fill,
+        Stretch,
+        Center
+    }
+
     internal sealed class WallpaperApplication : ApplicationContext
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunValueName = "海绵动态壁纸2.0";
         private readonly string _configDirectory;
         private readonly string _configPath;
+        private readonly string _fillPath;
         private readonly WallpaperWindow _window;
         private readonly NotifyIcon _tray;
         private readonly ToolStripMenuItem _pauseItem;
         private readonly ToolStripMenuItem _startupItem;
+        private readonly ToolStripMenuItem _fillItem;
         private bool _paused;
 
         public WallpaperApplication()
@@ -48,6 +58,7 @@ namespace SpongeDynamicWallpaper
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "海绵动态壁纸2.0");
             _configPath = Path.Combine(_configDirectory, "wallpaper.txt");
+            _fillPath = Path.Combine(_configDirectory, "fill.txt");
 
             _window = new WallpaperWindow();
             _window.Show();
@@ -68,12 +79,26 @@ namespace SpongeDynamicWallpaper
                 SetStartup(_startupItem.Checked);
             };
 
+            _fillItem = new ToolStripMenuItem("视频填充");
+            AddFillOption("缩放适应", WallpaperFillMode.Zoom, false);
+            AddFillOption("裁剪填充", WallpaperFillMode.Fill, false);
+            AddFillOption("拉伸填充", WallpaperFillMode.Stretch, false);
+            AddFillOption("居中原始", WallpaperFillMode.Center, false);
+
+            var initialFill = LoadFillMode();
+            _window.SetFill(initialFill);
+            foreach (ToolStripMenuItem item in _fillItem.DropDownItems)
+            {
+                item.Checked = String.Equals(item.Text, GetFillName(initialFill), StringComparison.Ordinal);
+            }
+
             var menu = new ContextMenuStrip();
             menu.Items.Add(new ToolStripMenuItem("选择动态壁纸…", null, delegate
             {
                 ChooseWallpaper();
             }));
             menu.Items.Add(_pauseItem);
+            menu.Items.Add(_fillItem);
             menu.Items.Add(_startupItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("退出", null, delegate
@@ -93,6 +118,62 @@ namespace SpongeDynamicWallpaper
             if (!File.Exists(_configPath))
             {
                 _window.BeginInvoke((MethodInvoker)ChooseWallpaper);
+            }
+        }
+
+        private void AddFillOption(string text, WallpaperFillMode mode, bool checkedState)
+        {
+            var item = new ToolStripMenuItem(text)
+            {
+                CheckOnClick = true,
+                Checked = checkedState
+            };
+            item.Click += delegate
+            {
+                foreach (ToolStripMenuItem sibling in _fillItem.DropDownItems)
+                {
+                    sibling.Checked = ReferenceEquals(sibling, item);
+                }
+                _window.SetFill(mode);
+                SaveFillMode(mode);
+            };
+            _fillItem.DropDownItems.Add(item);
+        }
+
+        private WallpaperFillMode LoadFillMode()
+        {
+            if (!File.Exists(_fillPath))
+            {
+                return WallpaperFillMode.Fill;
+            }
+
+            WallpaperFillMode mode;
+            var value = File.ReadAllText(_fillPath).Trim();
+            if (Enum.TryParse(value, true, out mode))
+            {
+                return mode;
+            }
+            return WallpaperFillMode.Fill;
+        }
+
+        private void SaveFillMode(WallpaperFillMode mode)
+        {
+            Directory.CreateDirectory(_configDirectory);
+            File.WriteAllText(_fillPath, mode.ToString());
+        }
+
+        private static string GetFillName(WallpaperFillMode mode)
+        {
+            switch (mode)
+            {
+                case WallpaperFillMode.Zoom:
+                    return "缩放适应";
+                case WallpaperFillMode.Stretch:
+                    return "拉伸填充";
+                case WallpaperFillMode.Center:
+                    return "居中原始";
+                default:
+                    return "裁剪填充";
             }
         }
 
@@ -213,6 +294,29 @@ namespace SpongeDynamicWallpaper
             {
                 CloseMedia();
             };
+        }
+
+        public void SetFill(WallpaperFillMode mode)
+        {
+            switch (mode)
+            {
+                case WallpaperFillMode.Zoom:
+                    _picture.SizeMode = PictureBoxSizeMode.Zoom;
+                    break;
+                case WallpaperFillMode.Fill:
+                    _picture.SizeMode = PictureBoxSizeMode.StretchImage;
+                    break;
+                case WallpaperFillMode.Stretch:
+                    _picture.SizeMode = PictureBoxSizeMode.StretchImage;
+                    break;
+                case WallpaperFillMode.Center:
+                    _picture.SizeMode = PictureBoxSizeMode.CenterImage;
+                    break;
+            }
+            if (_picture.Image != null)
+            {
+                Refresh();
+            }
         }
 
         public bool SetWallpaper(string path)
