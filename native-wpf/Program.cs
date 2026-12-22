@@ -229,17 +229,7 @@ namespace SpongeDynamicWallpaper
                 try
                 {
                     _picture.Visible = true;
-                    using (var source = Image.FromFile(path))
-                    {
-                        if (ImageAnimator.CanAnimate(source))
-                        {
-                            _picture.Image = new Bitmap(source);
-                        }
-                        else
-                        {
-                            _picture.Image = CreateDisplayBitmap(source);
-                        }
-                    }
+                    _picture.Image = Image.FromFile(path);
                     StartImageAnimation();
                     Refresh();
                     return true;
@@ -273,19 +263,6 @@ namespace SpongeDynamicWallpaper
                 || !MciSend("play " + alias + " repeat", out errorCode))
             {
                 NativeMethods.MciSendString("close " + alias, null, 0, IntPtr.Zero);
-                try
-                {
-                    var logDirectory = Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "海绵动态壁纸2.0");
-                    Directory.CreateDirectory(logDirectory);
-                    File.WriteAllText(
-                        Path.Combine(logDirectory, "wallpaper-error.txt"),
-                        "无法播放: " + path + "\nMCI错误 " + errorCode + ": " + MciErrorText(errorCode));
-                }
-                catch
-                {
-                }
                 MessageBox.Show("无法播放所选壁纸文件。\n" + path + "\n\n" + MciErrorText(errorCode),
                     "海绵动态壁纸2.0", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
@@ -324,33 +301,6 @@ namespace SpongeDynamicWallpaper
         {
             errorCode = NativeMethods.MciSendString(command, null, 0, IntPtr.Zero);
             return errorCode == 0;
-        }
-
-        private static Bitmap CreateDisplayBitmap(Image source)
-        {
-            var screen = SystemInformation.VirtualScreen;
-            var scale = Math.Min(
-                (double)screen.Width / source.Width,
-                (double)screen.Height / source.Height);
-
-            var width = source.Width;
-            var height = source.Height;
-            if (scale < 1.0)
-            {
-                width = Math.Max(1, (int)(source.Width * scale));
-                height = Math.Max(1, (int)(source.Height * scale));
-            }
-
-            var result = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            using (var graphics = Graphics.FromImage(result))
-            {
-                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-                graphics.Clear(Color.Black);
-                graphics.DrawImage(source, 0, 0, width, height);
-            }
-            return result;
         }
 
         private static string MciErrorText(int errorCode)
@@ -436,8 +386,6 @@ namespace SpongeDynamicWallpaper
 
     internal static class NativeMethods
     {
-        public static int DesktopLeft = 0;
-        public static int DesktopTop = 0;
         public static int DesktopWidth = 1920;
         public static int DesktopHeight = 1080;
 
@@ -493,12 +441,6 @@ namespace SpongeDynamicWallpaper
 
         public static bool AttachToDesktop(IntPtr window)
         {
-            var virtualScreen = SystemInformation.VirtualScreen;
-            DesktopLeft = virtualScreen.Left;
-            DesktopTop = virtualScreen.Top;
-            DesktopWidth = virtualScreen.Width;
-            DesktopHeight = virtualScreen.Height;
-
             var progman = FindWindow("Progman", null);
             if (progman == IntPtr.Zero)
             {
@@ -569,6 +511,15 @@ namespace SpongeDynamicWallpaper
 
             SetParent(window, progman);
 
+            RECT hostRect;
+            if (!GetClientRect(progman, out hostRect))
+            {
+                return false;
+            }
+
+            DesktopWidth = hostRect.Right - hostRect.Left;
+            DesktopHeight = hostRect.Bottom - hostRect.Top;
+
             SetWindowPos(window, shellView, 0, 0,
                 DesktopWidth, DesktopHeight,
                 SwpNoActivate | SwpFrameChanged | SwpShowWindow);
@@ -588,6 +539,15 @@ namespace SpongeDynamicWallpaper
             SetWallpaperStyles(window, layered);
 
             SetParent(window, host);
+
+            RECT hostRect;
+            if (!GetClientRect(host, out hostRect))
+            {
+                return false;
+            }
+
+            DesktopWidth = hostRect.Right - hostRect.Left;
+            DesktopHeight = hostRect.Bottom - hostRect.Top;
 
             SetWindowPos(window, insertAfter, 0, 0,
                 DesktopWidth, DesktopHeight,
