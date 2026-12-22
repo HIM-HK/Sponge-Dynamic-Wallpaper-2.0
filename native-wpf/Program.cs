@@ -13,6 +13,8 @@ namespace SpongeDynamicWallpaper
         [STAThread]
         private static void Main()
         {
+            // Stay DPI-unaware: on Windows 11 24H2 a layered Progman child loses its
+            // MCI video child when the process is DPI-aware.
             bool created;
             using (var mutex = new System.Threading.Mutex(true, "SpongeDynamicWallpaper2.0", out created))
             {
@@ -173,6 +175,19 @@ namespace SpongeDynamicWallpaper
         private bool _imageAnimating;
         private bool _paused;
 
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle = (cp.ExStyle & ~NativeMethods.WsExAppWindow)
+                    | NativeMethods.WsExToolWindow
+                    | NativeMethods.WsExNoActivate
+                    | NativeMethods.WsExLayered;
+                return cp;
+            }
+        }
+
         public WallpaperWindow()
         {
             Text = "海绵动态壁纸2.0";
@@ -242,7 +257,7 @@ namespace SpongeDynamicWallpaper
                     " style child parent " + Handle.ToInt32(),
                     out errorCode)
                 || !MciSend(
-                    "put " + alias + " window at 0 0 " + Bounds.Width + " " + Bounds.Height,
+                    "put " + alias + " window at 0 0 " + NativeMethods.DesktopWidth + " " + NativeMethods.DesktopHeight,
                     out errorCode)
                 || !MciSend("play " + alias + " repeat", out errorCode))
             {
@@ -370,8 +385,40 @@ namespace SpongeDynamicWallpaper
 
     internal static class NativeMethods
     {
+        public static int DesktopWidth = 1920;
+        public static int DesktopHeight = 1080;
+
+        public const int WsExToolWindow = 0x00000080;
+        public const int WsExAppWindow = 0x00040000;
+        public const int WsExNoActivate = 0x08000000;
+        public const int WsExLayered = 0x00080000;
+
+        private const uint LwaAlpha = 0x00000002;
+
+        private const int GwlStyle = -16;
+        private const int GwlExStyle = -20;
+
+        private const long WsChild = 0x40000000L;
+        private const long WsVisible = 0x10000000L;
+        private const long WsClipSiblings = 0x04000000L;
+        private const long WsClipChildren = 0x02000000L;
+        private const long WsPopup = 0x80000000L;
+        private const long WsCaption = 0x00C00000L;
+        private const long WsThickFrame = 0x00040000L;
+        private const long WsMinimizeBox = 0x00020000L;
+        private const long WsMaximizeBox = 0x00010000L;
+        private const long WsSysMenu = 0x00080000L;
+
         private const uint SpawnWorkerW = 0x052C;
         private const uint SmtoNormal = 0x0000;
+
+        private const uint SwpNoSize = 0x0001;
+        private const uint SwpNoMove = 0x0002;
+        private const uint SwpNoActivate = 0x0010;
+        private const uint SwpFrameChanged = 0x0020;
+        private const uint SwpShowWindow = 0x0040;
+
+        private static readonly IntPtr HwndBottom = new IntPtr(1);
 
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
         public static extern int mciSendString(
@@ -391,30 +438,141 @@ namespace SpongeDynamicWallpaper
             StringBuilder errorText,
             int errorTextSize);
 
-        public static void AttachToDesktop(IntPtr window)
+        public static bool AttachToDesktop(IntPtr window)
         {
             var progman = FindWindow("Progman", null);
+            if (progman == IntPtr.Zero)
+            {
+                return false;
+            }
+
             IntPtr result;
+            SendMessageTimeout(progman, SpawnWorkerW, new IntPtr(0xD), new IntPtr(0x1), SmtoNormal, 1000, out result);
             SendMessageTimeout(progman, SpawnWorkerW, IntPtr.Zero, IntPtr.Zero, SmtoNormal, 1000, out result);
 
+            // Windows 11 24H2+ moved the wallpaper WorkerW into Progman and composites
+            // Progman without a redirection bitmap. In that layout the wallpaper window
+            // has to be layered and parented to Progman, directly below SHELLDLL_DefView.
+            var shellView = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+            var workerW = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
+            if (shellView != IntPtr.Zero && workerW != IntPtr.Zero)
+            {
+                return AttachToProgman(window, progman, shellView, workerW);
+            }
+
+            // Classic layouts: the wallpaper lives in a top-level WorkerW behind the
+            // window that hosts SHELLDLL_DefView.
+            var classicWorkerW = FindClassicWorkerW();
+            if (classicWorkerW != IntPtr.Zero)
+            {
+                return AttachToHost(window, classicWorkerW, IntPtr.Zero, false);
+            }
+
+            if (shellView == IntPtr.Zero)
+            {
+                EnumWindows(delegate(IntPtr topHandle, IntPtr lParam)
+                {
+                    shellView = FindWindowEx(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null);
+                    return shellView == IntPtr.Zero;
+                }, IntPtr.Zero);
+            }
+
+            if (shellView != IntPtr.Zero && GetParent(shellView) == progman)
+            {
+                return AttachToProgman(window, progman, shellView, IntPtr.Zero);
+            }
+
+            return AttachToHost(window, progman, HwndBottom, false);
+        }
+
+        private static IntPtr FindClassicWorkerW()
+        {
             IntPtr workerW = IntPtr.Zero;
             EnumWindows(delegate(IntPtr topHandle, IntPtr lParam)
             {
-                var shellView = FindWindowEx(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null);
-                if (shellView != IntPtr.Zero)
+                if (FindWindowEx(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
                 {
-                    workerW = GetParent(shellView);
-                    if (workerW == IntPtr.Zero)
+                    workerW = FindWindowEx(IntPtr.Zero, topHandle, "WorkerW", null);
+                    if (workerW != IntPtr.Zero)
                     {
-                        workerW = FindWindowEx(IntPtr.Zero, topHandle, "WorkerW", null);
+                        return false;
                     }
                 }
                 return true;
             }, IntPtr.Zero);
+            return workerW;
+        }
 
-            SetParent(window, workerW == IntPtr.Zero ? progman : workerW);
-            SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0,
-                SwpNomove | SwpNosize | SwpNozorder | SwpShowwindow);
+        private static bool AttachToProgman(IntPtr window, IntPtr progman, IntPtr shellView, IntPtr workerW)
+        {
+            SetWallpaperStyles(window, true);
+            SetLayeredWindowAttributes(window, 0, 255, LwaAlpha);
+
+            SetParent(window, progman);
+
+            RECT hostRect;
+            if (!GetClientRect(progman, out hostRect))
+            {
+                return false;
+            }
+
+            DesktopWidth = hostRect.Right - hostRect.Left;
+            DesktopHeight = hostRect.Bottom - hostRect.Top;
+
+            SetWindowPos(window, shellView, 0, 0,
+                DesktopWidth, DesktopHeight,
+                SwpNoActivate | SwpFrameChanged | SwpShowWindow);
+
+            if (workerW != IntPtr.Zero)
+            {
+                // Keep the static wallpaper WorkerW underneath the live wallpaper.
+                SetWindowPos(workerW, HwndBottom, 0, 0, 0, 0,
+                    SwpNoMove | SwpNoSize | SwpNoActivate);
+            }
+
+            return GetParent(window) == progman;
+        }
+
+        private static bool AttachToHost(IntPtr window, IntPtr host, IntPtr insertAfter, bool layered)
+        {
+            SetWallpaperStyles(window, layered);
+
+            SetParent(window, host);
+
+            RECT hostRect;
+            if (!GetClientRect(host, out hostRect))
+            {
+                return false;
+            }
+
+            DesktopWidth = hostRect.Right - hostRect.Left;
+            DesktopHeight = hostRect.Bottom - hostRect.Top;
+
+            SetWindowPos(window, insertAfter, 0, 0,
+                DesktopWidth, DesktopHeight,
+                SwpNoActivate | SwpFrameChanged | SwpShowWindow);
+
+            return GetParent(window) == host;
+        }
+
+        private static void SetWallpaperStyles(IntPtr window, bool layered)
+        {
+            var style = GetWindowLongPtr(window, GwlStyle).ToInt64();
+            style &= ~(WsPopup | WsCaption | WsThickFrame | WsMinimizeBox | WsMaximizeBox | WsSysMenu);
+            style |= WsChild | WsVisible | WsClipSiblings | WsClipChildren;
+            SetWindowLongPtr(window, GwlStyle, new IntPtr(style));
+
+            var exStyle = GetWindowLongPtr(window, GwlExStyle).ToInt64();
+            exStyle = (exStyle & ~WsExAppWindow) | WsExToolWindow | WsExNoActivate;
+            if (layered)
+            {
+                exStyle |= WsExLayered;
+            }
+            else
+            {
+                exStyle &= ~WsExLayered;
+            }
+            SetWindowLongPtr(window, GwlExStyle, new IntPtr(exStyle));
         }
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -434,6 +592,22 @@ namespace SpongeDynamicWallpaper
         [DllImport("user32.dll")]
         private static extern IntPtr GetParent(IntPtr child);
 
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+        private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+        private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetLayeredWindowAttributes(
+            IntPtr hWnd,
+            uint colorKey,
+            byte alpha,
+            uint flags);
+
         [DllImport("user32.dll")]
         private static extern bool SetWindowPos(
             IntPtr hWnd,
@@ -444,10 +618,14 @@ namespace SpongeDynamicWallpaper
             int height,
             uint flags);
 
-        private const uint SwpNomove = 0x0002;
-        private const uint SwpNosize = 0x0001;
-        private const uint SwpNozorder = 0x0004;
-        private const uint SwpShowwindow = 0x0040;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SendMessageTimeout(
