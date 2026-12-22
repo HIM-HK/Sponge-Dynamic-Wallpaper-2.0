@@ -50,6 +50,8 @@ namespace SpongeDynamicWallpaper
         private readonly ToolStripMenuItem _pauseItem;
         private readonly ToolStripMenuItem _startupItem;
         private readonly ToolStripMenuItem _fillItem;
+        private readonly ContextMenuStrip _menu;
+        private LowLevelMouseHook _desktopRightClickHook;
         private bool _paused;
 
         public WallpaperApplication()
@@ -105,6 +107,7 @@ namespace SpongeDynamicWallpaper
             {
                 ExitThread();
             }));
+            _menu = menu;
 
             _tray = new NotifyIcon
             {
@@ -113,6 +116,21 @@ namespace SpongeDynamicWallpaper
                 ContextMenuStrip = menu,
                 Visible = true
             };
+
+            _desktopRightClickHook = new LowLevelMouseHook(delegate
+            {
+                if (NativeMethods.IsDesktopPoint(NativeMethods.GetCursorPosition()))
+                {
+                    _menu.BeginInvoke((MethodInvoker)delegate
+                    {
+                        var position = NativeMethods.GetCursorPosition();
+                        _menu.Show(position.X, position.Y);
+                    });
+                    return true;
+                }
+                return false;
+            });
+            _desktopRightClickHook.Start();
 
             LoadInitialWallpaper();
             if (!File.Exists(_configPath))
@@ -218,6 +236,11 @@ namespace SpongeDynamicWallpaper
 
         protected override void ExitThreadCore()
         {
+            if (_desktopRightClickHook != null)
+            {
+                _desktopRightClickHook.Dispose();
+                _desktopRightClickHook = null;
+            }
             _window.Close();
             _tray.Visible = false;
             _tray.Dispose();
@@ -488,6 +511,62 @@ namespace SpongeDynamicWallpaper
         }
     }
 
+    internal sealed class LowLevelMouseHook : IDisposable
+    {
+        private const int WhMouseLl = 14;
+        private const int WmRButtonDown = 0x0204;
+        private readonly Func<bool> _onDesktopRightClick;
+        private readonly HookProc _proc;
+        private IntPtr _handle;
+
+        private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+
+        public LowLevelMouseHook(Func<bool> onDesktopRightClick)
+        {
+            _onDesktopRightClick = onDesktopRightClick;
+            _proc = HookCallback;
+        }
+
+        public void Start()
+        {
+            if (_handle != IntPtr.Zero)
+            {
+                return;
+            }
+            _handle = SetWindowsHookEx(WhMouseLl, _proc, IntPtr.Zero, 0);
+        }
+
+        private IntPtr HookCallback(int code, IntPtr wParam, IntPtr lParam)
+        {
+            if (code >= 0 && wParam.ToInt32() == WmRButtonDown && _onDesktopRightClick())
+            {
+                return new IntPtr(1);
+            }
+            return CallNextHookEx(_handle, code, wParam, lParam);
+        }
+
+        public void Dispose()
+        {
+            if (_handle != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_handle);
+                _handle = IntPtr.Zero;
+            }
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetModuleHandle(string lpModuleName);
+    }
+
     internal static class NativeMethods
     {
         public static int DesktopWidth = 1920;
@@ -542,6 +621,44 @@ namespace SpongeDynamicWallpaper
             int errorCode,
             StringBuilder errorText,
             int errorTextSize);
+
+        public static Point GetCursorPosition()
+        {
+            POINT point;
+            GetCursorPos(out point);
+            return new Point(point.X, point.Y);
+        }
+
+        public static bool IsDesktopPoint(Point point)
+        {
+            var nativePoint = new POINT { X = point.X, Y = point.Y };
+            var handle = WindowFromPoint(nativePoint);
+            if (handle == IntPtr.Zero)
+            {
+                return true;
+            }
+
+            var name = new StringBuilder(256);
+            GetClassName(handle, name, name.Capacity);
+            var className = name.ToString();
+            if (className == "Progman" || className == "WorkerW" || className == "SHELLDLL_DefView")
+            {
+                return true;
+            }
+
+            var parent = GetParent(handle);
+            if (parent != IntPtr.Zero)
+            {
+                name = new StringBuilder(256);
+                GetClassName(parent, name, name.Capacity);
+                className = name.ToString();
+                if (className == "Progman" || className == "WorkerW")
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         public static bool AttachToDesktop(IntPtr window)
         {
@@ -693,6 +810,22 @@ namespace SpongeDynamicWallpaper
 
         [DllImport("user32.dll")]
         private static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out POINT point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT point);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetParent(IntPtr child);
