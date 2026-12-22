@@ -4,7 +4,7 @@
 
 ## 功能
 
-- 播放本地 MP4、WMV、AVI、MOV、GIF 和常见图片
+- 播放本地 MP4、WMV、AVI、MOV 视频，支持 GIF 动图、BMP、JPG 和 PNG 图片
 - 暂停、继续、切换壁纸和退出
 - 支持开机启动
 - 仅加载本地文件，不包含商店、广告或后台网络服务
@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File .\native-wpf\build.ps1
 构建产物：
 
 ```text
-native-wpf\dist-native\SpongeDynamicWallpaper2.exe
+dist-native\SpongeDynamicWallpaper2.exe
 ```
 
 ## 安装
@@ -36,16 +36,17 @@ native-wpf\dist-native\SpongeDynamicWallpaper2.exe
 powershell -ExecutionPolicy Bypass -File .\native-wpf\install.ps1
 ```
 
-脚本会安装到：
+脚本会先重新构建，再安装到：
 
 ```text
 %LOCALAPPDATA%\Programs\海绵动态壁纸2.0\
 ```
 
+同时写入当前用户的开机启动项并启动程序。
+
 ## 配置
 
 - 壁纸路径：`%LOCALAPPDATA%\海绵动态壁纸2.0\wallpaper.txt`
-- 优化缓存：`%LOCALAPPDATA%\海绵动态壁纸2.0\optimized\`
 - 开机启动：当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 
 ## 来源与许可证

@@ -1,8 +1,8 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -113,18 +113,23 @@ namespace SpongeDynamicWallpaper
             using (var dialog = new OpenFileDialog())
             {
                 dialog.Title = "选择动态壁纸";
-                dialog.Filter = "动态壁纸|*.mp4;*.wmv;*.avi;*.mov;*.gif;*.jpg;*.jpeg;*.png|视频|*.mp4;*.wmv;*.avi;*.mov|GIF 动画|*.gif|图片|*.jpg;*.jpeg;*.png";
+                dialog.Filter = "动态壁纸|*.mp4;*.wmv;*.avi;*.mov;*.gif;*.bmp;*.jpg;*.jpeg;*.png|视频|*.mp4;*.wmv;*.avi;*.mov|GIF 动画|*.gif|图片|*.bmp;*.jpg;*.jpeg;*.png";
                 dialog.CheckFileExists = true;
                 if (dialog.ShowDialog() != DialogResult.OK)
                 {
                     return;
                 }
 
-                _window.SetWallpaper(dialog.FileName);
-                Directory.CreateDirectory(_configDirectory);
-                File.WriteAllText(_configPath, dialog.FileName);
+                var loaded = _window.SetWallpaper(dialog.FileName);
                 _paused = false;
                 _pauseItem.Text = "暂停播放";
+                if (!loaded)
+                {
+                    return;
+                }
+
+                Directory.CreateDirectory(_configDirectory);
+                File.WriteAllText(_configPath, dialog.FileName);
             }
         }
 
@@ -165,6 +170,8 @@ namespace SpongeDynamicWallpaper
     {
         private readonly PictureBox _picture;
         private string _videoAlias;
+        private bool _imageAnimating;
+        private bool _paused;
 
         public WallpaperWindow()
         {
@@ -193,12 +200,12 @@ namespace SpongeDynamicWallpaper
             };
         }
 
-        public void SetWallpaper(string path)
+        public bool SetWallpaper(string path)
         {
             CloseMedia();
             if (!File.Exists(path))
             {
-                return;
+                return false;
             }
 
             var extension = Path.GetExtension(path);
@@ -208,47 +215,130 @@ namespace SpongeDynamicWallpaper
                 {
                     _picture.Visible = true;
                     _picture.Image = Image.FromFile(path);
+                    StartImageAnimation();
                     Refresh();
+                    return true;
                 }
                 catch
                 {
+                    StopImageAnimation();
                     _picture.Visible = false;
-                    _picture.Image = null;
+                    if (_picture.Image != null)
+                    {
+                        _picture.Image.Dispose();
+                        _picture.Image = null;
+                    }
                     MessageBox.Show("无法读取所选壁纸文件。\n" + path, "海绵动态壁纸2.0",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
                 }
-                return;
             }
 
             _picture.Visible = false;
-            _videoAlias = "sponge_wallpaper_" + Guid.NewGuid().ToString("N");
-            NativeMethods.MciSendString(
-                "open \"" + path.Replace("\"", "\"\"") + "\" alias " + _videoAlias +
-                " style child parent " + Handle.ToInt32(),
-                null,
-                0,
-                IntPtr.Zero);
-            NativeMethods.MciSendString(
-                "put " + _videoAlias + " window at 0 0 " +
-                Bounds.Width + " " + Bounds.Height,
-                null,
-                0,
-                IntPtr.Zero);
-            NativeMethods.MciSendString("play " + _videoAlias + " repeat", null, 0, IntPtr.Zero);
+            var alias = "sponge_wallpaper_" + Guid.NewGuid().ToString("N");
+            int errorCode;
+            if (!MciSend(
+                    "open \"" + path.Replace("\"", "\"\"") + "\" alias " + alias +
+                    " style child parent " + Handle.ToInt32(),
+                    out errorCode)
+                || !MciSend(
+                    "put " + alias + " window at 0 0 " + Bounds.Width + " " + Bounds.Height,
+                    out errorCode)
+                || !MciSend("play " + alias + " repeat", out errorCode))
+            {
+                NativeMethods.MciSendString("close " + alias, null, 0, IntPtr.Zero);
+                MessageBox.Show("无法播放所选壁纸文件。\n" + path + "\n\n" + MciErrorText(errorCode),
+                    "海绵动态壁纸2.0", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
+            _videoAlias = alias;
+            return true;
         }
 
         public void SetPaused(bool paused)
         {
-            if (String.IsNullOrEmpty(_videoAlias))
+            _paused = paused;
+            if (!String.IsNullOrEmpty(_videoAlias))
+            {
+                int errorCode;
+                MciSend((paused ? "pause " : "resume ") + _videoAlias, out errorCode);
+                return;
+            }
+
+            if (_picture.Image == null)
             {
                 return;
             }
 
-            NativeMethods.MciSendString(
-                paused ? "pause " + _videoAlias : "resume " + _videoAlias,
-                null,
-                0,
-                IntPtr.Zero);
+            if (paused)
+            {
+                StopImageAnimation();
+            }
+            else
+            {
+                StartImageAnimation();
+            }
+        }
+
+        private static bool MciSend(string command, out int errorCode)
+        {
+            errorCode = NativeMethods.MciSendString(command, null, 0, IntPtr.Zero);
+            return errorCode == 0;
+        }
+
+        private static string MciErrorText(int errorCode)
+        {
+            var buffer = new StringBuilder(256);
+            if (NativeMethods.MciGetErrorString(errorCode, buffer, buffer.Capacity))
+            {
+                return buffer.ToString();
+            }
+            return "错误代码 " + errorCode;
+        }
+
+        private void StartImageAnimation()
+        {
+            if (_paused || _imageAnimating || _picture.Image == null)
+            {
+                return;
+            }
+            if (!ImageAnimator.CanAnimate(_picture.Image))
+            {
+                return;
+            }
+            _imageAnimating = true;
+            ImageAnimator.Animate(_picture.Image, OnImageFrameChanged);
+        }
+
+        private void StopImageAnimation()
+        {
+            if (_picture.Image != null && _imageAnimating)
+            {
+                ImageAnimator.StopAnimate(_picture.Image, OnImageFrameChanged);
+            }
+            _imageAnimating = false;
+        }
+
+        private void OnImageFrameChanged(object sender, EventArgs e)
+        {
+            if (!IsHandleCreated || IsDisposed)
+            {
+                return;
+            }
+            try
+            {
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (!IsDisposed)
+                    {
+                        _picture.Invalidate();
+                    }
+                });
+            }
+            catch (InvalidOperationException)
+            {
+            }
         }
 
         private static bool IsImage(string extension)
@@ -262,12 +352,14 @@ namespace SpongeDynamicWallpaper
 
         private void CloseMedia()
         {
+            _paused = false;
             if (!String.IsNullOrEmpty(_videoAlias))
             {
                 NativeMethods.MciSendString("close " + _videoAlias, null, 0, IntPtr.Zero);
                 _videoAlias = null;
             }
 
+            StopImageAnimation();
             if (_picture.Image != null)
             {
                 _picture.Image.Dispose();
@@ -292,6 +384,12 @@ namespace SpongeDynamicWallpaper
         {
             return mciSendString(command, returnString, returnLength, callback);
         }
+
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+        public static extern bool MciGetErrorString(
+            int errorCode,
+            StringBuilder errorText,
+            int errorTextSize);
 
         public static void AttachToDesktop(IntPtr window)
         {
