@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -276,6 +277,7 @@ namespace SpongeDynamicWallpaper
     {
         private readonly PictureBox _picture;
         private string _videoAlias;
+        private string _activeVideoPath;
         private bool _imageAnimating;
         private bool _paused;
 
@@ -377,10 +379,16 @@ namespace SpongeDynamicWallpaper
             }
 
             _picture.Visible = false;
+            var playbackPath = PrepareVideoForWallpaper(path);
+            if (!File.Exists(playbackPath))
+            {
+                return false;
+            }
+
             var alias = "sponge_wallpaper_" + Guid.NewGuid().ToString("N");
             int errorCode;
             if (!MciSend(
-                    "open \"" + path.Replace("\"", "\"\"") + "\" alias " + alias +
+                    "open \"" + playbackPath.Replace("\"", "\"\"") + "\" alias " + alias +
                     " style child parent " + Handle.ToInt32(),
                     out errorCode)
                 || !MciSend(
@@ -396,6 +404,7 @@ namespace SpongeDynamicWallpaper
             }
 
             _videoAlias = alias;
+            _activeVideoPath = playbackPath;
             return true;
         }
 
@@ -428,6 +437,112 @@ namespace SpongeDynamicWallpaper
         {
             errorCode = NativeMethods.MciSendString(command, null, 0, IntPtr.Zero);
             return errorCode == 0;
+        }
+
+        private static string PrepareVideoForWallpaper(string sourcePath)
+        {
+            if (String.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            {
+                return sourcePath;
+            }
+
+            var cacheDirectory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "海绵动态壁纸2.0",
+                "optimized");
+
+            try
+            {
+                Directory.CreateDirectory(cacheDirectory);
+                var sourceInfo = new FileInfo(sourcePath);
+                var fingerprint = sourcePath + "|" + sourceInfo.Length + "|" +
+                    sourceInfo.LastWriteTimeUtc.Ticks;
+                string hash;
+                using (var sha256 = System.Security.Cryptography.SHA256.Create())
+                {
+                    var bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(fingerprint));
+                    var builder = new StringBuilder(32);
+                    foreach (var value in bytes)
+                    {
+                        builder.Append(value.ToString("x2"));
+                    }
+                    hash = builder.ToString();
+                }
+                var optimizedPath = Path.Combine(cacheDirectory, hash.Substring(0, 16) + ".mp4");
+                if (File.Exists(optimizedPath))
+                {
+                    return optimizedPath;
+                }
+
+                var ffmpeg = FindFfmpeg();
+                if (String.IsNullOrEmpty(ffmpeg))
+                {
+                    return sourcePath;
+                }
+
+                var start = new ProcessStartInfo
+                {
+                    FileName = ffmpeg,
+                    Arguments =
+                        "-y -i \"" + sourcePath.Replace("\"", "\"\"") +
+                        "\" -vf \"fps=30,scale=w='min(iw,1920)':h='min(ih,1080)':force_original_aspect_ratio=decrease\" " +
+                        "-c:v libx264 -preset ultrafast -crf 26 -pix_fmt yuv420p -an \"" +
+                        optimizedPath.Replace("\"", "\"\"") + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using (var process = Process.Start(start))
+                {
+                    if (process != null)
+                    {
+                        process.WaitForExit();
+                        if (process.ExitCode == 0 && File.Exists(optimizedPath))
+                        {
+                            return optimizedPath;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return sourcePath;
+        }
+
+        private static string FindFfmpeg()
+        {
+            foreach (var candidate in new[]
+            {
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe")
+            })
+            {
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            try
+            {
+                var path = Environment.GetEnvironmentVariable("PATH");
+                if (!String.IsNullOrEmpty(path))
+                {
+                    foreach (var directory in path.Split(';'))
+                    {
+                        var candidate = Path.Combine(directory.Trim(), "ffmpeg.exe");
+                        if (File.Exists(candidate))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return null;
         }
 
         private static string MciErrorText(int errorCode)
