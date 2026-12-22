@@ -88,6 +88,10 @@ namespace SpongeDynamicWallpaper
             };
 
             LoadInitialWallpaper();
+            if (!File.Exists(_configPath))
+            {
+                _window.BeginInvoke((MethodInvoker)ChooseWallpaper);
+            }
         }
 
         private void LoadInitialWallpaper()
@@ -168,7 +172,7 @@ namespace SpongeDynamicWallpaper
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            Bounds = Screen.PrimaryScreen.Bounds;
+            Bounds = SystemInformation.VirtualScreen;
             BackColor = Color.Black;
             TopMost = false;
 
@@ -192,11 +196,27 @@ namespace SpongeDynamicWallpaper
         public void SetWallpaper(string path)
         {
             CloseMedia();
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
             var extension = Path.GetExtension(path);
             if (IsImage(extension))
             {
-                _picture.Visible = true;
-                _picture.Image = Image.FromFile(path);
+                try
+                {
+                    _picture.Visible = true;
+                    _picture.Image = Image.FromFile(path);
+                    Refresh();
+                }
+                catch
+                {
+                    _picture.Visible = false;
+                    _picture.Image = null;
+                    MessageBox.Show("无法读取所选壁纸文件。\n" + path, "海绵动态壁纸2.0",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
                 return;
             }
 
@@ -282,14 +302,21 @@ namespace SpongeDynamicWallpaper
             IntPtr workerW = IntPtr.Zero;
             EnumWindows(delegate(IntPtr topHandle, IntPtr lParam)
             {
-                if (FindWindowEx(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+                var shellView = FindWindowEx(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null);
+                if (shellView != IntPtr.Zero)
                 {
-                    workerW = FindWindowEx(IntPtr.Zero, topHandle, "WorkerW", null);
+                    workerW = GetParent(shellView);
+                    if (workerW == IntPtr.Zero)
+                    {
+                        workerW = FindWindowEx(IntPtr.Zero, topHandle, "WorkerW", null);
+                    }
                 }
                 return true;
             }, IntPtr.Zero);
 
             SetParent(window, workerW == IntPtr.Zero ? progman : workerW);
+            SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0,
+                SwpNomove | SwpNosize | SwpNozorder | SwpShowwindow);
         }
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -305,6 +332,24 @@ namespace SpongeDynamicWallpaper
 
         [DllImport("user32.dll")]
         private static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr child);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(
+            IntPtr hWnd,
+            IntPtr hWndInsertAfter,
+            int x,
+            int y,
+            int width,
+            int height,
+            uint flags);
+
+        private const uint SwpNomove = 0x0002;
+        private const uint SwpNosize = 0x0001;
+        private const uint SwpNozorder = 0x0004;
+        private const uint SwpShowwindow = 0x0040;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SendMessageTimeout(
